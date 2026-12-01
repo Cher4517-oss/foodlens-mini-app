@@ -516,6 +516,8 @@
         .nav-item svg { transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1); }
         .nav-item.active svg { transform: scale(1.14); }
         .nav-item.active { font-weight: 600; }
+        .nav-item.pop svg { animation: navPop .6s cubic-bezier(.3, 1.4, .5, 1); }
+        @keyframes navPop { 0% { transform: scale(.72); } 45% { transform: scale(1.34); } 100% { transform: scale(1.14); } }
         .nav-blob {
             position: absolute; top: -2px; bottom: -2px; left: 0; width: 0;
             border-radius: 28px; pointer-events: none; z-index: 2;
@@ -546,11 +548,13 @@
         .nav-item.lens-over svg { transform: scale(1.14); }
         .nav-row.dragging .nav-item.active:not(.lens-over) { color: rgba(255, 255, 255, 0.78); font-weight: 500; }
         .nav-row.dragging .nav-item.active:not(.lens-over) svg { transform: none; }
+        html:not(.lite) .nav-item svg { transition: none !important; animation: none !important; }
+        html:not(.lite) .nav-row { transition: none !important; }
         .nav-scan { transition: transform 0.15s; }
         .nav-scan:active { transform: scale(0.94); }
         @media (prefers-reduced-motion: reduce) {
             .nav-blob { transition: none !important; }
-            .nav-row, .nav-item svg { transition: none !important; }
+            .nav-row, .nav-item svg { transition: none !important; animation: none !important; }
         }
         .bottom-nav svg {
             fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
@@ -2226,6 +2230,41 @@
             });
         }
 
+        // Иконки и «подталкивание» панели у края живут на тех же пружинах, что и пилюля (как в Rubber Dock)
+        lens.nu = { x: 0, v: 0, t: 0 };
+        lens.ic = [];
+        const IC_SPRING = { k: 520, c: 16 };
+        function icTarget(el, row) {
+            return (el.classList.contains('lens-over') || (el.classList.contains('active') && !row.classList.contains('dragging'))) ? 1.14 : 1;
+        }
+        function icEnsure() {
+            const tabs = realTabs(), row = document.querySelector('.nav-row');
+            while (lens.ic.length < tabs.length) lens.ic.push({ x: 1, v: 0, t: 1 });
+            tabs.forEach((el, i) => { lens.ic[i].t = icTarget(el, row); });
+            return tabs;
+        }
+        function icSnap() {
+            if (LITE) return;
+            icEnsure();
+            lens.ic.forEach(s => { s.x = s.t; s.v = 0; });
+            iconRender();
+        }
+        function iconRender() {
+            if (LITE) return;
+            const tabs = realTabs();
+            lens.ic.forEach((s, i) => {
+                const t = 'scale(' + s.x.toFixed(3) + ')';
+                const sv = tabs[i] && tabs[i].querySelector('svg');
+                if (sv) sv.style.transform = t;
+                document.querySelectorAll('.lens-clone').forEach(cl => {
+                    const c = cl.children[i], v = c && c.querySelector('svg');
+                    if (v) v.style.transform = t;
+                });
+            });
+            const row = document.querySelector('.nav-row');
+            if (row) row.style.transform = Math.abs(lens.nu.x) < 0.02 ? '' : 'translate3d(' + lens.nu.x.toFixed(2) + 'px,0,0)';
+        }
+
         function lensRender() {
             const blob = document.getElementById('nav-blob');
             const W = Math.max(10, lens.R - lens.L);
@@ -2235,10 +2274,18 @@
                 blob.style.transform = 'translate3d(' + lens.L + 'px,0,0)';
                 return;
             }
-            blob.style.left = lens.L + 'px';
-            blob.style.width = W + 'px';
+            // Резиновая пилюля: при растяжении она становится ниже, площадь сохраняется
+            const W0 = Math.max(20, lens.tR - lens.tL);
+            const sq = Math.max(0.82, Math.min(1.05, 1 / Math.sqrt(W / W0)));
+            const bh = (H + 4) * sq, dy = (H + 4 - bh) / 2;
+            blob.style.width = W.toFixed(2) + 'px';
+            blob.style.height = bh.toFixed(2) + 'px';
+            blob.style.bottom = 'auto';
+            blob.style.transform = 'translate3d(' + lens.L.toFixed(2) + 'px,' + (-2 + dy).toFixed(2) + 'px,0)';
+            blob.style.borderRadius = Math.min(28, bh / 2).toFixed(2) + 'px';
             const speed = (Math.abs(lens.vL) + Math.abs(lens.vR)) / 2;
             blob.style.setProperty('--spd', Math.min(1, speed / 700).toFixed(2));
+            iconRender();
             if (!lens.rich) return;
             let rf = lens.refs;
             if (!rf || !rf.lin.isConnected) {
@@ -2247,7 +2294,7 @@
                 rf = lens.refs = { lin: li, led: le, ci: li.firstChild, ce: le.firstChild };
             }
             const lin = rf.lin, led = rf.led;
-            const y = -2, h = H + 4, r = Math.min(28, h / 2), rw = 11;
+            const y = -2 + dy, h = bh, r = Math.min(28, h / 2), rw = 11;
             const outer = rrPath(lens.L, y, W, h, r);
             const inner = rrPath(lens.L + rw, y + rw, Math.max(4, W - 2 * rw), Math.max(4, h - 2 * rw), r - rw);
             const cin = "path('" + inner + "')";
@@ -2263,18 +2310,30 @@
         function lensStep(ts) {
             const dt = Math.min(0.032, (ts - lens.last) / 1000 || 0.016);
             lens.last = ts;
-            const lead = { k: 190, c: 27 }, trail = { k: 120, c: 21 };
+            // Ведущий край жёсткий, ведомый ленивый: пилюля тянется, как резина
+            const lead = lens.dragging ? { k: 1100, c: 56 } : { k: 640, c: 38 };
+            const trail = lens.dragging ? { k: 320, c: 26 } : { k: 150, c: 16 };
             const pR = lens.dir > 0 ? lead : trail;
             const pL = lens.dir > 0 ? trail : lead;
-            lens.vR += (-pR.k * (lens.R - lens.tR) - pR.c * lens.vR) * dt;
-            lens.R += lens.vR * dt;
-            lens.vL += (-pL.k * (lens.L - lens.tL) - pL.c * lens.vL) * dt;
-            lens.L += lens.vL * dt;
+            const sub = 4, h = dt / sub;
+            if (!LITE) icEnsure();
+            for (let i = 0; i < sub; i++) {
+                lens.vR += (-pR.k * (lens.R - lens.tR) - pR.c * lens.vR) * h;
+                lens.R += lens.vR * h;
+                lens.vL += (-pL.k * (lens.L - lens.tL) - pL.c * lens.vL) * h;
+                lens.L += lens.vL * h;
+                const nu = lens.nu;
+                nu.v += (-300 * (nu.x - nu.t) - 18 * nu.v) * h; nu.x += nu.v * h;
+                lens.ic.forEach(s => { s.v += (-IC_SPRING.k * (s.x - s.t) - IC_SPRING.c * s.v) * h; s.x += s.v * h; });
+            }
             lensRender();
+            const icOk = lens.ic.every(s => Math.abs(s.x - s.t) < 0.002 && Math.abs(s.v) < 0.05);
+            const nuOk = Math.abs(lens.nu.x - lens.nu.t) < 0.05 && Math.abs(lens.nu.v) < 0.5;
             const settled = Math.abs(lens.R - lens.tR) < 0.3 && Math.abs(lens.L - lens.tL) < 0.3 &&
-                            Math.abs(lens.vR) < 3 && Math.abs(lens.vL) < 3;
+                            Math.abs(lens.vR) < 3 && Math.abs(lens.vL) < 3 && icOk && nuOk;
             if (settled && !lens.dragging) {
                 lens.L = lens.tL; lens.R = lens.tR; lens.vL = 0; lens.vR = 0;
+                lens.ic.forEach(s => { s.x = s.t; s.v = 0; }); lens.nu.x = lens.nu.t; lens.nu.v = 0;
                 lensRender();
                 lens.raf = null;
                 return;
@@ -2311,7 +2370,19 @@
             const act = row && row.querySelector(':scope > .nav-item.active');
             if (!act || !act.offsetWidth) return;
             if (!document.querySelector('.lens-view') && lens.h === undefined) buildLensClone();
+            if (animate && lens.popTab !== act.id) {
+                if (LITE) {
+                    act.classList.add('pop');
+                    setTimeout(() => { act.classList.remove('pop'); syncLensClone(); }, 650);
+                } else {
+                    icEnsure();
+                    const ix = realTabs().indexOf(act);
+                    if (ix >= 0 && lens.ic[ix]) lens.ic[ix].v -= 3.2;
+                }
+            }
+            lens.popTab = act.id;
             syncLensClone();
+            if (!animate) icSnap(); else icEnsure();
             lensTo(act.offsetLeft, act.offsetWidth, animate);
         }
 
@@ -2326,9 +2397,8 @@
             row.addEventListener('pointerdown', (e) => {
                 const act = row.querySelector(':scope > .nav-item.active');
                 if (!act) return;
-                const r = act.getBoundingClientRect();
-                if (e.clientX < r.left || e.clientX > r.right) return;
-                drag = { id: e.pointerId, x0: e.clientX, l0: act.offsetLeft, w: act.offsetWidth, moved: false, hit: act };
+                const rr = row.getBoundingClientRect();
+                drag = { id: e.pointerId, x0: e.clientX, left0: rr.left - (lens.nu ? lens.nu.x : 0), w: act.offsetWidth, moved: false, hit: act, last: e.clientX, dir: 0 };
             });
 
             row.addEventListener('pointermove', (e) => {
@@ -2341,13 +2411,21 @@
                     try { row.setPointerCapture(e.pointerId); } catch (err) {}
                     row.classList.add('dragging');
                 }
+                const d = e.clientX - drag.last; drag.last = e.clientX;
+                if (Math.abs(d) > 0.5) drag.dir = Math.sign(d);
                 const items = tabs();
                 const last = items[items.length - 1];
                 const min = items[0].offsetLeft;
                 const max = last.offsetLeft + last.offsetWidth - drag.w;
-                const l = Math.min(max, Math.max(min, drag.l0 + dx));
-                lensTo(l, drag.w, true);
-                const center = l + drag.w / 2;
+                // пилюля идёт за пальцем с любого места панели; за краем тянется с сопротивлением, как резина
+                const raw = (e.clientX - drag.left0) - drag.w / 2;
+                const l = Math.min(max, Math.max(min, raw));
+                const over = raw < min ? raw - min : (raw > max ? raw - max : 0);
+                const rub = over ? Math.sign(over) * (1 - 1 / (Math.abs(over) * 0.55 / 46 + 1)) * 46 : 0;
+                lens.dir = drag.dir || lens.dir;
+                lensTo(l + rub, drag.w, true);
+                if (!LITE) lens.nu.t = rub * 0.35;
+                const center = l + drag.w / 2 + drag.dir * 0.18 * drag.w;
                 let hit = items[0];
                 items.forEach(it => { if (center >= it.offsetLeft) hit = it; });
                 items.forEach(it => it.classList.toggle('lens-over', it === hit));
@@ -2365,6 +2443,7 @@
                 try { row.releasePointerCapture(e.pointerId); } catch (err) {}
                 lens.dragging = false;
                 row.classList.remove('dragging');
+                if (LITE) row.style.transform = ''; else lens.nu.t = 0;
                 tabs().forEach(it => it.classList.remove('lens-over'));
                 syncLensClone();
                 const tab = d.hit && d.hit.getAttribute('data-tab');
