@@ -3148,12 +3148,12 @@
             const video = document.getElementById('camera-feed');
             if (!video.videoWidth) { document.getElementById('photo-input').click(); return; }
             haptic('impact', 'light');
-            foodAnalyze(imgToDataUrl(video, video.videoWidth, video.videoHeight, 1024, 0.72), imgToDataUrl(video, video.videoWidth, video.videoHeight, 200, 0.6));
+            foodAnalyze(imgToDataUrl(video, video.videoWidth, video.videoHeight, 800, 0.7), imgToDataUrl(video, video.videoWidth, video.videoHeight, 200, 0.6));
         }
         async function foodFromFile(file) {
             try {
                 const im = await loadImageSource(file);
-                foodAnalyze(imgToDataUrl(im.src, im.w, im.h, 1024, 0.72), imgToDataUrl(im.src, im.w, im.h, 200, 0.6));
+                foodAnalyze(imgToDataUrl(im.src, im.w, im.h, 800, 0.7), imgToDataUrl(im.src, im.w, im.h, 200, 0.6));
             } catch (e) { scanMsg('Не удалось открыть фото', true); }
         }
         async function foodAnalyze(dataUrl, thumb) {
@@ -3162,7 +3162,7 @@
             foodBusy = true;
             scanMsg('Анализирую блюдо…');
             try {
-                const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 55000);
+                const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 70000);
                 const r = await fetch(SHARED_DB.url + '/functions/v1/foodscan', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
                     body: JSON.stringify({ initData: tg.initData, image: dataUrl, lang: LANG })
