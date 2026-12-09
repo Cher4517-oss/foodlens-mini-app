@@ -3162,13 +3162,25 @@
             foodBusy = true;
             scanMsg('Анализирую блюдо…');
             try {
-                const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 70000);
-                const r = await fetch(SHARED_DB.url + '/functions/v1/foodscan', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
-                    body: JSON.stringify({ initData: tg.initData, image: dataUrl, lang: LANG })
-                });
-                clearTimeout(tm);
-                const j = await r.json().catch(() => ({}));
+                let r, j;
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 50000);
+                    try {
+                        r = await fetch(SHARED_DB.url + '/functions/v1/foodscan', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
+                            body: JSON.stringify({ initData: tg.initData, image: dataUrl, lang: LANG })
+                        });
+                        clearTimeout(tm);
+                        j = await r.json().catch(() => ({}));
+                    } catch (e) {
+                        clearTimeout(tm);
+                        if (attempt === 1) throw e;
+                        scanMsg('Анализирую блюдо… ещё секунду'); continue;
+                    }
+                    // сбой на стороне ИИ (502/503/504) — один раз повторяем сами, лимит при этом не тратится
+                    if (attempt === 0 && (r.status === 502 || r.status === 503 || r.status === 504)) { scanMsg('Анализирую блюдо… ещё секунду'); continue; }
+                    break;
+                }
                 if (r.ok && j.items) { haptic('notify', 'success'); scanMsg(''); closeCameraScanner(); openFood(j, thumb, dataUrl); }
                 else if (r.status === 422) scanMsg('Еда на фото не найдена. Попробуйте ещё раз', true);
                 else if (r.status === 429) scanMsg('На сегодня вопросы закончились. Приходите завтра.', true);
