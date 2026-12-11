@@ -843,6 +843,9 @@
         .say-row .mic svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
         .say-row .mic.rec { background: #FF3B30; color: #fff; animation: micPulse 1.1s ease-in-out infinite; }
         @keyframes micPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255,59,48,.5); } 50% { box-shadow: 0 0 0 10px rgba(255,59,48,0); } }
+        #say-glow { position: fixed; left: 0; right: 0; bottom: 0; width: 100%; height: 55vh; pointer-events: none; opacity: 0; filter: blur(12px); transform: translateZ(0); z-index: 0; }
+        #say-modal .add-inner { position: relative; z-index: 1; }
+        #say-modal .add-sub, #diet-modal .add-sub { font-family: inherit; font-size: 14px; line-height: 1.4; color: var(--text-secondary); margin-bottom: 14px; }
         #say-hint { min-height: 20px; margin-top: 10px; font-size: 13px; color: var(--text-secondary); }
     </style>
     <script>
@@ -1045,6 +1048,7 @@
     </div>
 
     <div id="say-modal">
+        <canvas id="say-glow" aria-hidden="true"></canvas>
         <div class="add-inner">
             <div class="add-title">Опишите, что съели</div>
             <div class="add-sub">Например: тарелка гречки и две котлеты. Нажмите микрофон, чтобы надиктовать</div>
@@ -3216,9 +3220,47 @@
         function openSay() { micHint(''); document.getElementById('say-modal').style.display = 'block'; const i = document.getElementById('say-input'); if (i) i.focus(); track('say_open'); }
         function closeSay() { if (typeof micCancel === 'function') micCancel(); document.getElementById('say-modal').style.display = 'none'; }
         // ---------- Голосовой ввод: запись 16 кГц/16 бит → функция voice (Яндекс SpeechKit) → текст в поле ----------
+        // ---------- Свечение под голос: цветные пятна растут от нижнего края и дышат в такт громкости ----------
+        const glow = { on: false, amt: 0, level: 0, raf: 0, t0: 0, cv: null, cx: null };
+        function glowLoop(now) {
+            const g = glow, cv = g.cv; if (!cv) return;
+            const dt = Math.min(0.05, (now - (g.last || now)) / 1000); g.last = now;
+            g.amt += ((g.on ? 1 : 0) - g.amt) * Math.min(1, dt * (g.on ? 5 : 3.2));
+            g.lv = (g.lv || 0) + (g.level - (g.lv || 0)) * Math.min(1, dt * 14);
+            const W = cv.width, H = cv.height, c = g.cx, t = (now - g.t0) / 1000, lv = g.lv;
+            c.clearRect(0, 0, W, H);
+            const N = 6, hues = [340, 285, 225, 185, 140, 25];
+            for (let i = 0; i < N; i++) {
+                const ph = Math.sin(t * (1.3 + i * .37) + i * 1.9), ph2 = Math.sin(t * (.7 + i * .23) + i * 2.7);
+                const x = (i + .5) / N * W + ph2 * W * .07;
+                const env = .5 + .5 * Math.sin(Math.PI * (i + .5) / N), hgt = H * g.amt * (.3 + lv * (.6 + .3 * (ph * .5 + .5))) * (.55 + .45 * env);
+                const rx = W * (.2 + .06 * ph), ry = Math.max(2, hgt);
+                c.save(); c.translate(x, H); c.scale(1, ry / rx);
+                const gr = c.createRadialGradient(0, 0, 0, 0, 0, rx);
+                const hue = (hues[i] + t * 14) % 360;
+                gr.addColorStop(0, 'hsla(' + hue + ',88%,60%,' + (.8 * g.amt) + ')');
+                gr.addColorStop(.55, 'hsla(' + hue + ',88%,62%,' + (.3 * g.amt) + ')');
+                gr.addColorStop(1, 'hsla(' + hue + ',88%,62%,0)');
+                c.fillStyle = gr; c.beginPath(); c.arc(0, 0, rx, Math.PI, 2 * Math.PI); c.fill(); c.restore();
+            }
+            // яркая «макушка» у самого края
+            const cr = H * g.amt * (.3 + lv * .5), lg = c.createLinearGradient(0, 0, W, 0);
+            [0, .2, .4, .6, .8, 1].forEach((p, i) => lg.addColorStop(p, 'hsla(' + ((hues[i % N] + t * 14) % 360) + ',100%,66%,' + (.9 * g.amt) + ')'));
+            c.lineWidth = 5; c.strokeStyle = lg; c.beginPath(); c.moveTo(-10, H + 4);
+            c.bezierCurveTo(W * .3, H - cr * (1 + .3 * Math.sin(t * 2.1)), W * .7, H - cr * (1 + .3 * Math.cos(t * 1.7)), W + 10, H + 4); c.stroke();
+            cv.style.opacity = Math.min(1, g.amt * 1.4).toFixed(3);
+            if (g.on || g.amt > .01) g.raf = requestAnimationFrame(glowLoop);
+            else { g.raf = 0; cv.style.opacity = 0; }
+        }
+        function glowSet(on) {
+            const g = glow; if (!g.cv) { g.cv = document.getElementById('say-glow'); if (!g.cv) return; g.cv.width = 200; g.cv.height = 230; g.cx = g.cv.getContext('2d'); }
+            if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) { g.cv.style.opacity = on ? .5 : 0; return; }
+            g.on = on; if (on) { g.level = 0; if (!g.t0) g.t0 = performance.now(); }
+            if (!g.raf) { g.last = 0; g.raf = requestAnimationFrame(glowLoop); }
+        }
         let micRec = null, micBusy = false;
         function micHint(t) { const e = document.getElementById('say-hint'); if (e) e.textContent = t ? trText(t) : ''; }
-        function micUI(on) { const b = document.getElementById('mic-btn'); if (b) b.classList.toggle('rec', !!on); }
+        function micUI(on) { const b = document.getElementById('mic-btn'); if (b) b.classList.toggle('rec', !!on); glowSet(!!on); }
         function micCancel() { if (!micRec) return; const r = micRec; micRec = null; clearTimeout(r.timer); try { r.proc.disconnect(); r.src.disconnect(); r.stream.getTracks().forEach(t => t.stop()); r.ctx.close(); } catch (e) {} micUI(false); micHint(''); }
         async function micToggle() {
             if (micBusy) return;
@@ -3228,10 +3270,10 @@
             const AC = window.AudioContext || window.webkitAudioContext; if (!AC) { micHint('Микрофон недоступен. Диктуйте с клавиатуры'); return; }
             const ctx = new AC();  // создаём сразу по нажатию: так iOS разрешает звук
             try {
-                const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
                 if (ctx.state === 'suspended') await ctx.resume();
                 const src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 1, 1), chunks = [];
-                proc.onaudioprocess = e => { chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+                proc.onaudioprocess = e => { const d = e.inputBuffer.getChannelData(0); chunks.push(new Float32Array(d)); let q = 0; for (let i = 0; i < d.length; i += 4) q += d[i] * d[i]; glow.level = Math.min(1, Math.sqrt(q / (d.length / 4)) * 9); };
                 src.connect(proc); proc.connect(ctx.destination);
                 micRec = { stream, ctx, src, proc, chunks, timer: setTimeout(micStop, 28000) };
                 micUI(true); micHint('Идёт запись… нажмите ещё раз, когда закончите'); haptic('impact', 'light'); track('mic_start');
@@ -3245,6 +3287,9 @@
             micUI(false); micBusy = true;
             try {
                 const n = r.chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n); let o = 0; r.chunks.forEach(c => { all.set(c, o); o += c.length; });
+                let pk = 0; for (let i = 0; i < n; i += 3) { const a0 = Math.abs(all[i]); if (a0 > pk) pk = a0; }
+                if (pk < 0.004) { micHint('Микрофон ничего не слышит. Проверьте доступ и говорите ближе'); return; }
+                const gain = Math.min(30, 0.85 / pk); if (gain > 1.2) for (let i = 0; i < n; i++) all[i] *= gain;
                 const ratio = rate / 16000, outLen = Math.floor(n / ratio), pcm = new Int16Array(outLen);
                 for (let i = 0; i < outLen; i++) { const a = Math.floor(i * ratio), b = Math.min(n, Math.floor((i + 1) * ratio)); let sum = 0; for (let k = a; k < b; k++) sum += all[k]; const v = Math.max(-1, Math.min(1, sum / Math.max(1, b - a))); pcm[i] = v < 0 ? v * 32768 : v * 32767; }
                 if (outLen < 4800) { micHint('Слишком коротко. Нажмите и говорите чуть дольше'); return; }
@@ -3262,7 +3307,7 @@
                     if (resp.status === 422) micHint('Не расслышал. Попробуйте ещё раз');
                     else if (resp.status === 403) micHint('Нужна подписка Premium.');
                     else if (resp.status === 503) micHint('Голосовой ввод ещё не настроен. Диктуйте с клавиатуры');
-                    else micHint(trText('Не удалось распознать речь.') + ' (' + resp.status + (j.detail ? ' ' + j.detail : '') + ')');
+                    else micHint(trText('Не удалось распознать речь.') + ' (' + resp.status + (j.detail ? ' ' + j.detail : '') + ')' + (j.msg ? ' ' + j.msg : ''));
                 }
             } catch (e) { micHint(trText('Не удалось распознать речь.') + ' (' + (e && e.name === 'AbortError' ? 'timeout' : 'network') + ')'); }
             finally { micBusy = false; }
