@@ -3938,7 +3938,7 @@
             for (let i = 0; i < 4; i++) { fxEl('fxf' + i).style.transform = 'translateY(100%)'; fxEl('fxv' + i).textContent = ''; fxEl('fxl' + i).textContent = ''; }
             FX.pk = ''; fxPill('Читаю состав', 0); fxFill(0);
             const pr = pill.getBoundingClientRect(), yP = pr.top + pr.height / 2 - 10;
-            const pw = Math.round(fxClamp(W * .8, 220, 340)), ph = Math.round(pw * .5), y0 = Math.max(80, Math.round(H * .2));
+            const pw = Math.round(fxClamp(W * .64, 180, 270)), ph = Math.round(pw * .5), y0 = Math.max(80, Math.round(H * .2));
             const K = LITE ? 70 : 130, str = [];
             const ones = []; fxBits(code).bits.split('').forEach((x, j, arr) => { if (x === '1') ones.push((j + .5) / arr.length); });
             for (let i = 0; i < K; i++) str.push({ u: (ones[Math.floor(fxHash(i * 1.9 + 4) * ones.length)] * 2 - 1) * .85, ph: fxHash(i * 2.1) * 6.28, om: .8 + fxHash(i * 3.3) * 1.7, am: 10 + fxHash(i * 5.5) * 34, a: .1 + fxHash(i * 7.7) * .26, lw: .5 + fxHash(i * 9.1) * .7 });
