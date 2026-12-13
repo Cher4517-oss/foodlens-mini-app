@@ -3985,7 +3985,7 @@
             if (S.phase === 'in' && S.t >= 1900) { S.phase = 'diss'; S.t = 0; }
             if (S.phase === 'diss') {
                 const wait = !S.data && S.d > .82;
-                S.d = Math.min(1, S.d + dt / 2900 * (wait ? .04 : 1));
+                S.d = Math.min(1, S.d + dt / 1700 * (wait ? .04 : 1));
                 if (S.d >= 1 && S.data) { S.phase = 'burst'; S.t = 0; haptic('impact', 'heavy'); }
                 else if (S.d >= 1) S.d = .999;
             }
