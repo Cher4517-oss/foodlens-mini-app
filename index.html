@@ -3607,19 +3607,65 @@
             c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
             return c.toDataURL('image/jpeg', q);
         }
+        // Кадр «живой»: видео действительно выдаёт новые кадры
+        function frameAlive(video, ms) {
+            return new Promise(res => {
+                let done = false; const fin = v => { if (!done) { done = true; res(v); } };
+                setTimeout(() => fin(false), ms);
+                if (video.requestVideoFrameCallback) {
+                    let n = 0; const cb = () => { if (++n >= 2) fin(true); else video.requestVideoFrameCallback(cb); };
+                    video.requestVideoFrameCallback(cb);
+                } else { const t0 = video.currentTime; setTimeout(() => fin(video.currentTime > t0), Math.min(400, ms - 50)); }
+            });
+        }
+        // Средняя яркость и разброс по маленькой копии кадра: чёрный или «залипший» кадр сразу видно
+        function frameStats(src, w, h) {
+            try {
+                const c = document.createElement('canvas'); c.width = 24; c.height = 24;
+                const x = c.getContext('2d'); x.drawImage(src, 0, 0, 24, 24);
+                const d = x.getImageData(0, 0, 24, 24).data; let sum = 0, sq = 0, n = d.length / 4;
+                for (let i = 0; i < d.length; i += 4) { const l = d[i] * .299 + d[i + 1] * .587 + d[i + 2] * .114; sum += l; sq += l * l; }
+                const m = sum / n; return { mean: Math.round(m), sd: Math.round(Math.sqrt(Math.max(0, sq / n - m * m))) };
+            } catch (e) { return { mean: -1, sd: -1 }; }
+        }
+        // Перезапуск камеры: сначала переподключаем поток, если не помогло, запрашиваем камеру заново
+        async function reviveCamera(video) {
+            try {
+                if (camLive()) {
+                    video.srcObject = null; video.srcObject = mediaStream; video.play().catch(() => {});
+                    if (await frameAlive(video, 1200)) { video.classList.add('ready'); return true; }
+                }
+                releaseCamera(); await acquireCamera();
+                video.srcObject = mediaStream; video.play().catch(() => {}); fitVideo(video);
+                const ok = await waitForFrame(video, 3000) && await frameAlive(video, 1500);
+                if (!ok) return false;
+                await settleVideo(video); video.classList.add('ready'); return true;
+            } catch (e) { return false; }
+        }
         async function captureFood() {
             const video = document.getElementById('camera-feed');
             if (!video.videoWidth) { document.getElementById('photo-input').click(); return; }
             haptic('impact', 'light');
-            foodAnalyze(imgToDataUrl(video, video.videoWidth, video.videoHeight, 800, 0.7), imgToDataUrl(video, video.videoWidth, video.videoHeight, 200, 0.6));
+            let warm = 0, st = frameStats(video);
+            const trk = mediaStream && mediaStream.getVideoTracks()[0];
+            if (video.paused) video.play().catch(() => {});
+            if ((trk && (trk.muted || trk.readyState !== 'live')) || st.sd < 3 || st.mean < 8) {
+                // кадр чёрный или застывший: камера «уснула» после прошлого скана
+                warm = 1; scanMsg('Перезапускаю камеру…');
+                const ok = await reviveCamera(video);
+                if (!ok || !video.videoWidth) { scanMsg('Не удалось получить кадр. Выберите фото из галереи или снимите через камеру телефона', true); document.getElementById('photo-input').click(); return; }
+                st = frameStats(video);
+            }
+            const url = imgToDataUrl(video, video.videoWidth, video.videoHeight, 800, 0.7);
+            foodAnalyze(url, imgToDataUrl(video, video.videoWidth, video.videoHeight, 200, 0.6), undefined, { w: video.videoWidth, h: video.videoHeight, kb: Math.round(url.length * .75 / 1024), mean: st.mean, sd: st.sd, rev: warm, live: 1 });
         }
         async function foodFromFile(file) {
             try {
                 const im = await loadImageSource(file);
-                foodAnalyze(imgToDataUrl(im.src, im.w, im.h, 800, 0.7), imgToDataUrl(im.src, im.w, im.h, 200, 0.6));
+                foodAnalyze(imgToDataUrl(im.src, im.w, im.h, 800, 0.7), imgToDataUrl(im.src, im.w, im.h, 200, 0.6), undefined, { w: im.w, h: im.h, live: 0 });
             } catch (e) { scanMsg('Не удалось открыть фото', true); }
         }
-        async function foodAnalyze(dataUrl, thumb, text) {
+        async function foodAnalyze(dataUrl, thumb, text, meta) {
             if (foodBusy) return;
             if (!(tg && tg.initData)) { toast('Откройте приложение в Telegram'); return; }
             foodBusy = true;
@@ -3658,7 +3704,7 @@
                     break;
                 }
                 if (r.ok && j.items) {
-                    track(say ? 'text_meal_ok' : 'food_scan_ok', { ms: Date.now() - t0 });
+                    track(say ? 'text_meal_ok' : 'food_scan_ok', Object.assign({ ms: Date.now() - t0 }, meta || {}));
                     haptic('notify', 'success'); msg('');
                     if (!say) closeCameraScanner();
                     else { const inp = document.getElementById('say-input'); if (inp) inp.value = ''; closeSay(); }
@@ -3666,14 +3712,14 @@
                     openFood(j, thumb, say ? '' : dataUrl);
                 }
                 else {
-                    track(say ? 'text_meal_fail' : 'food_scan_fail', { code: r.status, ms: Date.now() - t0 });
+                    track(say ? 'text_meal_fail' : 'food_scan_fail', Object.assign({ code: r.status, ms: Date.now() - t0 }, meta || {}));
                     if (r.status === 422) msg(say ? 'Не получилось разобрать. Опишите подробнее' : 'Еда на фото не найдена. Попробуйте ещё раз', true);
                     else if (r.status === 429) msg('На сегодня вопросы закончились. Приходите завтра.', true);
                     else if (r.status === 403) { msg('Нужна подписка Premium.', true); if (say) switchTab('premium'); }
                     else msg(trText('Не удалось получить ответ. Попробуйте ещё раз позже.') + ' (' + r.status + (j.error ? ' ' + j.error : '') + (j.detail ? ' ' + j.detail : '') + ')', true);
                 }
             } catch (e) {
-                track(say ? 'text_meal_fail' : 'food_scan_fail', { code: 0, ms: Date.now() - t0 });
+                track(say ? 'text_meal_fail' : 'food_scan_fail', Object.assign({ code: 0, ms: Date.now() - t0 }, meta || {}));
                 msg(trText('Не удалось получить ответ. Попробуйте ещё раз позже.') + ' (' + (e && e.name === 'AbortError' ? 'timeout' : 'network') + ')', true);
             }
             stop();
@@ -4291,6 +4337,14 @@
                 if (video.srcObject !== mediaStream) video.srcObject = mediaStream;
                 video.play().catch(() => {});
                 fitVideo(video);
+                if (warm && video.classList.contains('ready')) {
+                    const trk = mediaStream.getVideoTracks()[0];
+                    if ((trk && trk.muted) || !(await frameAlive(video, 900))) {
+                        scanMsg('Перезапускаю камеру…');
+                        if (!(await reviveCamera(video))) video.classList.remove('ready');
+                        scanMsg('');
+                    }
+                }
                 if (!video.classList.contains('ready')) {
                     // Показываем окно только когда реально пришёл кадр; если камера «молчит» (бывает на Android) — перепривязываем поток, затем перезапрашиваем
                     let ok = await waitForFrame(video, 1500);
@@ -4344,10 +4398,12 @@
             return (10 - s % 10) % 10 === chk;
         }
 
+        let scanLoopId = 0;
         async function scanLoop(video) {
             scanLoopActive = true;
+            const myLoop = ++scanLoopId;
             let pend = null;
-            while (scanLoopActive && !scanned) {
+            while (scanLoopActive && !scanned && myLoop === scanLoopId) {
                 if (camMode === 'food') { await new Promise(r => setTimeout(r, 250)); continue; }
                 if (video.readyState >= 2 && video.videoWidth) {
                     let code = null;
